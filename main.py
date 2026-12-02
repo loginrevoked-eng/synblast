@@ -1,4 +1,5 @@
 import argparse
+import signal
 import sys
 from pathlib import Path
 from typing import override
@@ -7,6 +8,17 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "pyext"))
 
 import synblast
+
+ACTIVE_CTX: synblast.SynScanCtx | None = None
+
+
+def handle_signal(signum: int, _frame) -> None:
+    if ACTIVE_CTX is not None:
+        signal_name = signal.Signals(signum).name
+        ACTIVE_CTX.stop(
+            reason=synblast.QUIT_CTRL_C,
+            message=f"{signal_name} received",
+        )
 
 
 class Scanner(synblast.SynScanCtx):
@@ -66,6 +78,12 @@ def main():
         _ = ctx.set_logging_off()
     ctx.init()
 
+    global ACTIVE_CTX
+    ACTIVE_CTX = ctx
+    previous_handlers = {
+        sig: signal.signal(sig, handle_signal)
+        for sig in (signal.SIGINT, signal.SIGTERM)
+    }
     seen: set[tuple[str, int]] = set()
     try:
         ctx.wait(component=synblast.WAIT_TX)
@@ -76,6 +94,9 @@ def main():
         ctx.stop(reason=synblast.QUIT_CTRL_C, message="Ctrl+C pressed by this fuckass user (")
         print_pending_hosts(ctx, seen)
     finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+        ACTIVE_CTX = None
         ctx.stop()
 
 
