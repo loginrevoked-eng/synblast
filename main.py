@@ -1,0 +1,83 @@
+import argparse
+import sys
+from pathlib import Path
+from typing import override
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "pyext"))
+
+import synblast
+
+
+class Scanner(synblast.SynScanCtx):
+    @override
+    def beol_cb(self, buckets: list[synblast.Bucket]) -> None:
+        for bucket in buckets:
+            print(f"Bucket completed: {bucket['start']} ({bucket['width']} IPs)")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Run a Synblast SYN scan")
+    _ = parser.add_argument("--cidr", default="10.4.81.0/24")
+    _ = parser.add_argument("--ports", type=int, nargs="+", default=[3389])
+    _ = parser.add_argument("--source-port", type=int, default=8080)
+    _ = parser.add_argument("--pps", type=int, default=1000)
+    _ = parser.add_argument("--tick-ms", type=int, default=100)
+    _ = parser.add_argument("--bucket-width", type=int, default=0)
+    _ = parser.add_argument("--cooldown-ms", type=int, default=0)
+    _ = parser.add_argument("--verbose", action="store_true")
+    return parser.parse_args()
+
+
+def print_pending_hosts(ctx: synblast.SynScanCtx, seen: set[tuple[str, int]]) -> None:
+    while True:
+        found_host = False
+
+        open_host = ctx.next_host(which="open")
+        if open_host is not None:
+            found_host = True
+            if open_host not in seen:
+                seen.add(open_host)
+                print(f"OPEN -> {open_host[0]}:{open_host[1]}")
+
+        host = ctx.next_host()
+        if host is not None:
+            found_host = True
+            if host not in seen:
+                seen.add(host)
+                print(f"Host {host[0]} responded on port {host[1]}")
+
+        if not found_host:
+            break
+
+
+def main():
+    args = parse_args()
+    ctx = Scanner(
+        cidr=args.cidr,
+        ports=args.ports,
+        source_port=args.source_port,
+        pps=args.pps,
+        tick_ms=args.tick_ms,
+        bucket_width=args.bucket_width,
+        cooldown_ms=args.cooldown_ms,
+    )
+    if not args.verbose:
+        _ = ctx.set_logging_off()
+    ctx.init()
+
+    seen: set[tuple[str, int]] = set()
+    try:
+        ctx.wait(component=synblast.WAIT_TX)
+        print_pending_hosts(ctx, seen)
+        ctx.wait(component=synblast.WAIT_ALL, drain_ms=60000)
+        print_pending_hosts(ctx, seen)
+    except KeyboardInterrupt:
+        ctx.stop(reason=synblast.QUIT_CTRL_C, message="Ctrl+C pressed by this fuckass user (")
+        print_pending_hosts(ctx, seen)
+    finally:
+        ctx.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3 @@
+LIBRARY synblast.cp314-mingw_x86_64_ucrt_gnu.pyd
+EXPORTS
+PyInit_synblast
