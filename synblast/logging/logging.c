@@ -1,5 +1,6 @@
 #include "logging.h"
 #include <stdio.h>
+#include <synchapi.h>
 #include <time.h>
 #include <stdlib.h>
 #include <windows.h>
@@ -14,7 +15,8 @@ static const char *level_names[] = {
     "INFO",
     "WARN",
     "ERROR",
-    "FATAL"
+    "FATAL",
+    "MANDATORY_INFO"
 };
 
 enum log_level log_set_off(void)
@@ -46,7 +48,7 @@ void logging_set_file(FILE *file)
     ReleaseSRWLockExclusive(&log_lock);
 }
 
-static void __log(enum log_level level, const char *fmt, va_list args, int include_level)
+static void __log(enum log_level level, const char *fmt, va_list args, int include_level, int endl, int include_stamp)
 {
     AcquireSRWLockExclusive(&log_lock);
     if (level < current_level || level >= LOG_OFF) {
@@ -63,12 +65,12 @@ static void __log(enum log_level level, const char *fmt, va_list args, int inclu
 
     FILE *stream = log_file != NULL ? log_file : stdout;
 
+    if(include_stamp) fprintf(stream, "[%s] ", time_buf);
     if (include_level) {
-        fprintf(stream, "[%s] ", time_buf);
         fprintf(stream, "[%-5s] ", level_names[level]);
     }
     vfprintf(stream, fmt, args);
-    fprintf(stream, "\n");
+    if(endl) fprintf(stream, "\n");
     fflush(stream);
     ReleaseSRWLockExclusive(&log_lock);
 }
@@ -90,51 +92,61 @@ int enable_ansi(void)
     return enabled;
 }
 
-void logging_init(void)
+void logger_init(enum log_level lv)
 {
-    (void)enable_ansi();
+    enable_ansi();
+    log_set_level(lv);
+    //InitializeSRWLock(&log_lock);
 }
 
 void debug(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    __log(LOG_DEBUG, fmt, args, 1);
+    __log(LOG_DEBUG, fmt, args, 1, 1, 1);
     va_end(args);
 }
 
-void log(const char *fmt, ...)
+void log_msg(const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    __log(LOG_INFO, fmt, args, 0);
+    __log(LOG_INFO, fmt, args, 0, 0, 0);
     va_end(args);
 }
 
 void info(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    __log(LOG_INFO, fmt, args, 1);
+    __log(LOG_INFO, fmt, args, 1, 1, 1);
+    va_end(args);
+}
+
+void info_m(int endl, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    __log(LOG_MANDATORY_INFO, fmt, args, 0, endl, 0);
     va_end(args);
 }
 
 void warn(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    __log(LOG_WARN, fmt, args, 1);
+    __log(LOG_WARN, fmt, args, 1, 1, 1);
     va_end(args);
 }
 
 void error(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    __log(LOG_ERROR, fmt, args, 1);
+    __log(LOG_ERROR, fmt, args, 1, 1, 1);
     va_end(args);
 }
 
 void fatal(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    __log(LOG_FATAL, fmt, args, 1);
+    __log(LOG_FATAL, fmt, args, 1, 1, 1);
     va_end(args);
 }
 
@@ -143,7 +155,7 @@ void panic(int err, const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    __log(LOG_FATAL, fmt, args, 1);
+    __log(LOG_FATAL, fmt, args, 1, 1, 1);
     va_end(args);
     exit(err);
 }

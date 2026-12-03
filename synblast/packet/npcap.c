@@ -4,6 +4,7 @@
 #include "../logging/logging.h"
 
 #include <windows.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -107,6 +108,118 @@ pcap_send_error pcap_send(pcap_t *hndl, const struct eth_hdr_t *pkt)
     }
 
     return PCAP_SEND_OK;
+}
+
+int pcap_batch_init(pcap_batch_t *batch, size_t capacity)
+{
+    if (!batch) {
+        return -1;
+    }
+
+    if (capacity == 0) {
+        capacity = 1;
+    }
+
+    const size_t entry_bytes = sizeof(struct pcap_pkthdr) + SYN_ETH_PKT_LEN;
+    if (capacity > (size_t)UINT_MAX / entry_bytes) {
+        error("Batch capacity too large: %zu packets", capacity);
+        return -1;
+    }
+
+    u_int total_bytes = (u_int)(capacity * entry_bytes);
+    pcap_send_queue *q = pcap_sendqueue_alloc(total_bytes);
+    if (!q) {
+        error("Failed to allocate pcap send queue (%zu pkts / %u bytes)", capacity, total_bytes);
+        return -1;
+    }
+
+    batch->queue    = q;
+    batch->capacity = capacity;
+    batch->count    = 0;
+    return 0;
+}
+
+pcap_send_error pcap_batch_flush(pcap_t *hndl, pcap_batch_t *batch)
+{
+    if (!hndl || !batch || !batch->queue) {
+        return PCAP_SEND_INVALID_ARG;
+    }
+
+    if (batch->count == 0 || batch->queue->len == 0) {
+        batch->count      = 0;
+        batch->queue->len = 0;
+        return PCAP_SEND_OK;
+    }
+
+    u_int sent = pcap_sendqueue_transmit(hndl, batch->queue, 0);
+    pcap_send_error status = PCAP_SEND_OK;
+
+    if (sent < batch->queue->len) {
+        error("pcap_sendqueue_transmit incomplete (%u/%u bytes): %s",
+              sent, batch->queue->len, pcap_geterr(hndl));
+        status = PCAP_SEND_ERR;
+    }
+
+    batch->queue->len = 0;
+    batch->count      = 0;
+    return status;
+}
+
+pcap_send_error pcap_batch_push_or_flush(pcap_t *hndl, pcap_batch_t *batch, const struct eth_hdr_t *pkt)
+{
+    if (!hndl || !batch || !batch->queue || !pkt) {
+        return PCAP_SEND_INVALID_ARG;
+    }
+
+    if (batch->count >= batch->capacity) {
+        pcap_send_error err = pcap_batch_flush(hndl, batch);
+        if (err != PCAP_SEND_OK) {
+            return err;
+        }
+    }
+
+    uint8_t bytes[SYN_ETH_PKT_LEN];
+    size_t len = eth_to_bytes(pkt, bytes, sizeof(bytes));
+    if (len == 0) {
+        error("Failed to serialize packet");
+        return PCAP_SEND_SERIALIZE_ERR;
+    }
+
+    struct pcap_pkthdr hdr = {0};
+    hdr.caplen = (bpf_u_int32)len;
+    hdr.len    = (bpf_u_int32)len;
+
+    if (pcap_sendqueue_queue(batch->queue, &hdr, bytes) == -1) {
+        pcap_send_error err = pcap_batch_flush(hndl, batch);
+        if (err != PCAP_SEND_OK) {
+            return err;
+        }
+        if (pcap_sendqueue_queue(batch->queue, &hdr, bytes) == -1) {
+            error("Packet too large for send queue");
+            return PCAP_SEND_ERR;
+        }
+    }
+
+    batch->count++;
+
+    if (batch->count >= batch->capacity) {
+        return pcap_batch_flush(hndl, batch);
+    }
+
+    return PCAP_SEND_OK;
+}
+
+void pcap_batch_free(pcap_batch_t *batch)
+{
+    if (!batch) {
+        return;
+    }
+    if (batch->queue) {
+        pcap_sendqueue_destroy(batch->queue);
+        batch->queue = NULL;
+    }
+    batch->capacity = 0;
+    batch->count    = 0;
 }
 
 pcap_recv_error pcap_recv(const syn_scan_options_t *cfg, pcap_t *hndl, uint32_t *addr, uint16_t *port)

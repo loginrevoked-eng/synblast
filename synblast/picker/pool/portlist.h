@@ -13,5 +13,5 @@ typedef struct {
 int portlist_init(portlist_t *list, uint32_t initial_cap);
 int portlist_push(portlist_t *list, uint16_t value);
 void portlist_clear(portlist_t *list);
-
+int portlist_parse(portlist_t *list, const char *s, uint32_t cap);
 #endif

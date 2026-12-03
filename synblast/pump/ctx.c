@@ -3,13 +3,16 @@
 #include "stats.h"
 #include "tx.h"
 #include "../arp/sweep.h"
-
+#include "../packet/fnv.h"
+#include <minwindef.h>
 #include <stdarg.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <windows.h>
 #include <winsock2.h>
+#include "../logging/logging.h"
 
 static int route_interface_cidr(const struct route_t *route, cidr_range_t *out)
 {
@@ -81,40 +84,126 @@ const char *syn_ctx_quit_reason_to_string(syn_scan_quit_reason_t reason)
     }
 }
 
-int syn_scan_wait(syn_scan_ctx_t *ctx, SynScanWaitableComponent component,
-                  DWORD timeout_ms, DWORD drain_ms)
+void syn_scan_debug_shell(syn_scan_ctx_t *ctx)
 {
-    if (ctx == NULL)
-        return 1;
+    enum log_level prev_level = log_get_level();
+    log_set_off();
 
-    switch (component) {
+    char line[64];
+    printf("\n[dbg] Commands: i <tx|rx|quit|stats|all>, q\n");
+
+    #define EV_STR(h) (!(h) ? "NULL" : (WaitForSingleObject((h), 0) == WAIT_OBJECT_0 ? "SIGNALED" : "UNSIGNALED"))
+
+    while (1) {
+        printf("dbg> ");
+        fflush(stdout);
+        if (!fgets(line, sizeof(line), stdin))
+            break;
+
+        line[strcspn(line, "\r\n")] = '\0';
+        if (strcmp(line, "q") == 0 || strcmp(line, "quit") == 0 || line[0] == '\0') {
+            break;
+        }
+
+        if (!ctx) {
+            printf("ctx = NULL\n");
+            continue;
+        }
+
+        if (strncmp(line, "i ", 2) == 0) {
+            const char *arg = line + 2;
+            while (*arg == ' ') arg++;
+
+            if (strcmp(arg, "tx") == 0) {
+                printf("tx_stop=%s  txth=%s\n", EV_STR(ctx->tx_stop), EV_STR(ctx->txth));
+            } else if (strcmp(arg, "rx") == 0) {
+                printf("rx_stop=%s  rxth=%s\n", EV_STR(ctx->rx_stop), EV_STR(ctx->rxth));
+            } else if (strcmp(arg, "quit") == 0) {
+                printf("quit.event=%s  reason=%s  msg=%s\n",
+                       EV_STR(ctx->quit.event),
+                       syn_ctx_quit_reason_to_string(ctx->quit.reason),
+                       ctx->quit.msg ? ctx->quit.msg : "(null)");
+            } else if (strcmp(arg, "stats") == 0) {
+                printf("tx=%llu  rx=%llu  open=%u  alive=%u\n",
+                       (unsigned long long)atomic_load_explicit(&ctx->stats.tx, memory_order_relaxed),
+                       (unsigned long long)atomic_load_explicit(&ctx->stats.rx, memory_order_relaxed),
+                       ctx->open.len, ctx->alive.len);
+            } else if (strcmp(arg, "all") == 0) {
+                printf("tx_stop=%s  txth=%s\n", EV_STR(ctx->tx_stop), EV_STR(ctx->txth));
+                printf("rx_stop=%s  rxth=%s\n", EV_STR(ctx->rx_stop), EV_STR(ctx->rxth));
+                printf("quit.event=%s  reason=%s  msg=%s\n",
+                       EV_STR(ctx->quit.event),
+                       syn_ctx_quit_reason_to_string(ctx->quit.reason),
+                       ctx->quit.msg ? ctx->quit.msg : "(null)");
+                printf("tx=%llu  rx=%llu  open=%u  alive=%u\n",
+                       (unsigned long long)atomic_load_explicit(&ctx->stats.tx, memory_order_relaxed),
+                       (unsigned long long)atomic_load_explicit(&ctx->stats.rx, memory_order_relaxed),
+                       ctx->open.len, ctx->alive.len);
+            } else {
+                printf("Unknown target '%s' (use: tx, rx, quit, stats, all)\n", arg);
+            }
+        } else {
+            printf("Commands: i <tx|rx|quit|stats|all>, q\n");
+        }
+    }
+
+    #undef EV_STR
+    log_set_level(prev_level);
+}
+
+
+int syn_scan_wait(syn_scan_ctx_t *ctx, SynScanWaitableComponent component, DWORD quit_timeout, DWORD tx_timeout, DWORD rx_timeout, DWORD replies_wait_ms)
+{
+    if (ctx == NULL) return 1;
+
+    switch (component)
+    {
         case SYN_SCAN_WAIT_QUIT:
-            return WaitForSingleObject(ctx->quit.event, timeout_ms) == WAIT_OBJECT_0 ? 0 : 1;
+            return WaitForSingleObject(ctx->quit.event, quit_timeout) == WAIT_OBJECT_0 ? 0 : 1;
 
         case SYN_SCAN_WAIT_TX:
-            return WaitForSingleObject(ctx->txth, timeout_ms) == WAIT_OBJECT_0 ? 0 : 1;
+            return WaitForSingleObject(ctx->txth, tx_timeout) == WAIT_OBJECT_0 ? 0 : 1;
 
         case SYN_SCAN_WAIT_RX:
-            return WaitForSingleObject(ctx->rxth, timeout_ms) == WAIT_OBJECT_0 ? 0 : 1;
+            return WaitForSingleObject(ctx->rxth, rx_timeout) == WAIT_OBJECT_0 ? 0 : 1;
 
         case SYN_SCAN_WAIT_ALL:
-            if (WaitForSingleObject(ctx->quit.event, timeout_ms) != WAIT_OBJECT_0)
+            if (WaitForSingleObject(ctx->quit.event, quit_timeout) != WAIT_OBJECT_0)
                 return 1;
 
-            log("%sQuit triggered (reason=%s): %s%s", ANSI_YELLOW, syn_ctx_quit_reason_to_string(ctx->quit.reason), ctx->quit.msg ? ctx->quit.msg : "", ANSI_RESET);
+            const char *color = (ctx->quit.reason == SYN_SCAN_QUIT_TX_FINISHED) ? ANSI_GREEN : ANSI_YELLOW;
+            info_m(1, "\n%sQuit triggered (reason=%s, code=%d): %s%s", color, syn_ctx_quit_reason_to_string(ctx->quit.reason), ctx->quit.reason, ctx->quit.msg ? ctx->quit.msg : "", ANSI_RESET);
 
             SetEvent(ctx->tx_stop);
-            if (WaitForSingleObject(ctx->txth, timeout_ms) != WAIT_OBJECT_0)
+            picker_stop(&ctx->picker);
+            //info_m(1, "just set the tx stop event, will wait %lu milleseconds for tx thread now...", tx_timeout);
+            if (WaitForSingleObject(ctx->txth, tx_timeout) != WAIT_OBJECT_0)
                 return 1;
+            //info_m(1, "tx just finished...");
 
-            if (drain_ms > 0 && ctx->quit.reason == SYN_SCAN_QUIT_TX_FINISHED) {
-                info("Waiting %lums for in-flight replies...", drain_ms);
-                Sleep(drain_ms);
+            //if (rx_timeout > 0 && ctx->quit.reason == SYN_SCAN_QUIT_TX_FINISHED)
+            //{
+            //    info_m(1, "\nSleeping for up to %lums to give in flight replies a chance", replies_wait_ms);
+            //
+            //    ResetEvent(ctx->quit.event);
+            //    if(WaitForSingleObject(ctx->quit.event, replies_wait_ms) == WAIT_OBJECT_0)
+            //    {
+            //        info_m(1, "\n%sQuit event triggered while waiting for inflight replies... (reason=%s, code=%d): %s%s", ANSI_YELLOW, syn_ctx_quit_reason_to_string(ctx->quit.reason), ctx->quit.reason, ctx->quit.msg ? ctx->quit.msg : "", ANSI_RESET);
+            //    }
+            //}
+            info_m(1, "\nSleeping for up to %lums to give in flight replies a chance", replies_wait_ms);
+
+            ResetEvent(ctx->quit.event);
+            if(WaitForSingleObject(ctx->quit.event, replies_wait_ms) == WAIT_OBJECT_0)
+            {
+                info_m(1, "\n%sQuit event triggered while waiting for inflight replies... (reason=%s, code=%d): %s%s", ANSI_YELLOW, syn_ctx_quit_reason_to_string(ctx->quit.reason), ctx->quit.reason, ctx->quit.msg ? ctx->quit.msg : "", ANSI_RESET);
             }
 
             SetEvent(ctx->rx_stop);
-            return WaitForSingleObject(ctx->rxth, timeout_ms) == WAIT_OBJECT_0 ? 0 : 1;
-
+            //info_m(1, "just set the ex stop event...will wait %lums for rx thread now", rx_timeout);
+            //syn_scan_debug_shell(ctx);
+            return WaitForSingleObject(ctx->rxth, rx_timeout) == WAIT_OBJECT_0 ? 0 : 1;
+            //info_m(1, "just finished waiting for rx thread, wait() will return to main() now...");
         default:
             return 1;
     }
@@ -185,9 +274,9 @@ void syn_scan_ctx_clear(syn_scan_ctx_t *ctx)
     if (ctx->quit.event) CloseHandle(ctx->quit.event);
 
     free(ctx->quit.msg);
-    scl_frees(&ctx->open);
-    scl_frees(&ctx->alive);
-    u16_list_frees(&ctx->ports);
+    stl_frees(&ctx->open);
+    stl_frees(&ctx->alive);
+    portlist_clear(&ctx->ports);
     arp_cache_clear(&ctx->arp_cache);
     scan_target_hashset_clear(&ctx->seen);
     scan_target_hashset_clear(&ctx->covered);
@@ -201,9 +290,79 @@ int syn_scan_ctx_add_port(syn_scan_ctx_t *ctx, uint16_t port)
         return 1;
     }
 
-    u16_list_t *ports_p = &ctx->ports;
-    u16_list_push(&ports_p, port);
+    portlist_push(&ctx->ports, port);
     return 0;
+}
+
+
+void picker_settings_init(struct picker_settings *settings, char *cidr,
+                          uint32_t bucket_width, uint32_t cooldown_ms,
+                          picker_flags_t flags, portlist_t *ports,
+                          picker_beol_cb_t beol_cb, void *beol_userdata)
+{
+    if (settings == NULL)
+        return;
+
+    settings->cidr = cidr;
+    settings->bucket_width = bucket_width;
+    settings->cooldown = cooldown_ms;
+    settings->flags = flags;
+    settings->ports = ports;
+    settings->beol_cb = beol_cb;
+    settings->beol_userdata = beol_userdata;
+}
+
+
+
+uint32_t render_open_ports_buf(syn_scan_ctx_t *ctx, char *out, uint32_t cap)
+{
+    if (!ctx || !out || cap == 0) {
+        return 0;
+    }
+
+    uint32_t offset = 0;
+    out[0] = '\0';
+
+    const scan_target_t *res = stl_getlast(&ctx->open);
+    while (res != NULL) {
+        char ip_str[INET_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET, res->ip, ip_str, sizeof(ip_str));
+
+        if (offset < cap) {
+            int written = snprintf(out + offset, cap - offset, "OPEN -> %s:%u\n", ip_str, res->port);
+            if (written > 0) {
+                offset += (uint32_t)written < (cap - offset) ? (uint32_t)written : (cap - offset - 1);
+            }
+        }
+
+        if (res == ctx->open.targets)
+            break;
+        --res;
+    }
+
+    return offset;
+}
+
+char *scanner_ext_render_open_ports(syn_scan_ctx_t *ctx)
+{
+    if (ctx == NULL)
+        return NULL;
+
+    uint32_t cap = ctx->open.len * 32u + 1u;
+    char *out = (char *)malloc(cap);
+    if (out == NULL)
+        return NULL;
+    render_open_ports_buf(ctx, out, cap);
+    return out;
+}
+void syn_scan_settings_init(syn_scan_settings_t *settings, uint32_t pps,
+                            uint32_t tick_ms)
+{
+    if (settings == NULL)
+        return;
+
+    settings->pps = pps;
+    settings->tick_ms = tick_ms;
 }
 
 int syn_scan_init_ctx(syn_scan_ctx_t *ctx, const struct picker_settings *picker_cfg, const syn_scan_options_t *cfg, const syn_scan_settings_t *settings)
@@ -220,16 +379,22 @@ int syn_scan_init_ctx(syn_scan_ctx_t *ctx, const struct picker_settings *picker_
     ctx->stats    = syn_scan_stat_init();
     InitializeSRWLock(&ctx->lock);
 
-    if (picker_set_cidr(&ctx->picker, picker_cfg->cidr) != PICKER_OK ||
-        picker_set_bucket_width(&ctx->picker, picker_cfg->bucket_width) != PICKER_OK ||
-        picker_set_cooldown(&ctx->picker, picker_cfg->cooldown) != PICKER_OK ||
-        picker_set_ports(&ctx->picker, picker_cfg->ports->items,
-                         (uint32_t)picker_cfg->ports->len) != PICKER_OK ||
-        picker_set_flags(&ctx->picker, picker_cfg->flags) != PICKER_OK ||
-        (picker_cfg->beol_cb != NULL &&
-         picker_add_beol_cb(&ctx->picker, picker_cfg->beol_cb,
-                            picker_cfg->beol_userdata) != PICKER_OK) ||
-        picker_init(&ctx->picker) != PICKER_OK)
+    //picker_set_bucket_width(&ctx->picker, picker_cfg->bucket_width);
+    //picker_set_cooldown(&ctx->picker, picker_cfg->cooldown);
+    // commented these out because the picker has algo to populate them automatically...
+    if (
+
+        picker_set_cidr(&ctx->picker, picker_cfg->cidr) != PICKER_OK
+        ||
+        picker_set_ports(&ctx->picker, picker_cfg->ports->items, (uint32_t)picker_cfg->ports->len) != PICKER_OK
+        ||
+        picker_set_flags(&ctx->picker, picker_cfg->flags) != PICKER_OK
+        ||
+        (picker_cfg->beol_cb != NULL && picker_add_beol_cb(&ctx->picker, picker_cfg->beol_cb, picker_cfg->beol_userdata) != PICKER_OK)
+        ||
+        picker_init(&ctx->picker) != PICKER_OK
+
+    )
     {
         goto fail;
     }
@@ -262,12 +427,12 @@ int syn_scan_init_ctx(syn_scan_ctx_t *ctx, const struct picker_settings *picker_
     uint32_t tick_ms = settings->tick_ms ? settings->tick_ms : 10;
     rate_throttle_init(&ctx->rate, settings->pps, tick_ms);
 
-    if (scl_inits(&ctx->open, 64) != 0)
+    if (stl_inits(&ctx->open, 64) != 0)
     {
         goto fail;
     }
 
-    if (scl_inits(&ctx->alive, 64) != 0)
+    if (stl_inits(&ctx->alive, 64) != 0)
     {
         goto fail;
     }
@@ -281,6 +446,8 @@ int syn_scan_init_ctx(syn_scan_ctx_t *ctx, const struct picker_settings *picker_
         goto fail;
     }
 
+    //seed our precious stupid fnv syn cookie hashser
+    fnv_init_seed(cfg->key, cfg->key_len);
     ctx->rxth = CreateThread(NULL, 0, syn_scan_rx, ctx, 0, NULL);
     if (!ctx->rxth)
     {
@@ -301,4 +468,49 @@ int syn_scan_init_ctx(syn_scan_ctx_t *ctx, const struct picker_settings *picker_
 fail:
     syn_scan_ctx_clear(ctx);
     return 1;
+}
+
+int syn_scan_init_ctx_flat(
+    syn_scan_ctx_t *ctx,
+    const char *cidr,
+    const char *ports,
+    picker_flags_t flags,
+    uint16_t src_port,
+    const uint8_t *key,
+    size_t key_len,
+    uint32_t pps,
+    uint32_t tick_ms,
+    picker_beol_cb_t beol_cb,
+    void *beol_userdata)
+{
+    if (!ctx || !cidr || !ports || !key || key_len == 0)
+        return 1;
+
+    portlist_t port_list = {0};
+    if (portlist_init(&port_list, 16) != 0 || portlist_parse(&port_list, ports, 65535u) != 0) {
+        portlist_clear(&port_list);
+        error("Invalid port specification: %s", ports);
+        return 1;
+    }
+
+    struct route_t route;
+    if (!route_load(&route)) {
+        portlist_clear(&port_list);
+        error("No active Ethernet route with a reachable gateway found.");
+        return 1;
+    }
+
+    struct picker_settings picker_cfg;
+    picker_settings_init(&picker_cfg, (char *)cidr, 0, 0, flags,
+                         &port_list, beol_cb, beol_userdata);
+
+    syn_scan_options_t packet_cfg;
+    syn_options_init(&packet_cfg, &route, src_port, key, key_len);
+
+    syn_scan_settings_t settings;
+    syn_scan_settings_init(&settings, pps, tick_ms);
+
+    int rc = syn_scan_init_ctx(ctx, &picker_cfg, &packet_cfg, &settings);
+    portlist_clear(&port_list);
+    return rc;
 }

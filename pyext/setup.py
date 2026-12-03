@@ -11,7 +11,7 @@ npcap_root = os.environ.get("NPCAP_ROOT", r"C:\npcap-sdk-1.17")
 sources = [
     "pump/ctx.c", "pump/rx.c", "pump/tx.c", "pump/list.c", "pump/str.c", "pump/stats.c",
     "logging/logging.c", "route/find.c", "route/format.c",
-    "packet/cookie.c", "packet/endian.c", "packet/npcap.c", "packet/pkt.c", "packet/syn.c",
+    "packet/cookie.c", "packet/endian.c", "packet/fnv.c", "packet/npcap.c", "packet/pkt.c", "packet/syn.c",
     "arp/map.c", "arp/packet.c", "arp/sweep.c", "set/set.c", "throtller/rate.c",
 ]
 sources = [os.path.join(synblast, source) for source in sources]

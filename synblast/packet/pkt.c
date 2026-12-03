@@ -45,6 +45,20 @@ enum
     ETH_OFFSET_ETHERTYPE = 12,
 };
 
+#ifdef EDGY_SIGNATURE
+static inline void eth_set_pkt_id(struct eth_hdr_t *eth, uint16_t pkt_id)
+{
+    (void)pkt_id;
+    eth->ip.pkt_id = ((uint16_t)':' << 8) | '<';//this is little endian but i dont know how wireshark will read it so IDGAF
+}
+#else
+static inline void eth_set_pkt_id(struct eth_hdr_t *eth, uint16_t pkt_id)
+{
+    eth->ip.pkt_id = pkt_id;
+}
+#endif
+
+
 static uint32_t csum_add(uint32_t sum, const uint8_t *data, size_t len)
 {
     for (size_t i = 0; i + 1 < len; i += 2)
@@ -86,7 +100,7 @@ void eth_init(struct eth_hdr_t *eth, uint16_t pkt_id)
     memset(eth, 0, sizeof(*eth));
     eth->ethertype = 0x0800;
     ip_init(&eth->ip);
-    eth->ip.pkt_id = pkt_id;
+    eth_set_pkt_id(eth, pkt_id);
 }
 
 static void tcp_write_header(const struct tcp_hdr_t *t, uint8_t *out)

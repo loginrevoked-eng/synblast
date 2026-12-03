@@ -9,19 +9,23 @@ sys.path.insert(0, str(ROOT / "pyext"))
 
 import synblast
 
-ACTIVE_CTX: synblast.SynScanCtx | None = None
+ACTIVE_CTX: synblast.SynBlast | None = None
+STOPPING = False
 
 
 def handle_signal(signum: int, _frame) -> None:
-    if ACTIVE_CTX is not None:
-        signal_name = signal.Signals(signum).name
-        ACTIVE_CTX.stop(
-            reason=synblast.QUIT_CTRL_C,
-            message=f"{signal_name} received",
-        )
+    global STOPPING
+    if ACTIVE_CTX is None or STOPPING:
+        return
+    STOPPING = True
+    signal_name = signal.Signals(signum).name
+    ACTIVE_CTX.stop(
+        reason=synblast.QUIT_CTRL_C,
+        message=f"{signal_name} received",
+    )
 
 
-class Scanner(synblast.SynScanCtx):
+class Scanner(synblast.SynBlast):
     @override
     def beol_cb(self, buckets: list[synblast.Bucket]) -> None:
         for bucket in buckets:
@@ -35,29 +39,23 @@ def parse_args():
     _ = parser.add_argument("--source-port", type=int, default=8080)
     _ = parser.add_argument("--pps", type=int, default=1000)
     _ = parser.add_argument("--tick-ms", type=int, default=100)
-    _ = parser.add_argument("--bucket-width", type=int, default=0)
-    _ = parser.add_argument("--cooldown-ms", type=int, default=0)
     _ = parser.add_argument("--verbose", action="store_true")
     return parser.parse_args()
 
 
-def print_pending_hosts(ctx: synblast.SynScanCtx, seen: set[tuple[str, int]]) -> None:
+def print_pending_hosts(ctx: synblast.SynBlast) -> None:
     while True:
         found_host = False
 
         open_host = ctx.next_host(which="open")
         if open_host is not None:
             found_host = True
-            if open_host not in seen:
-                seen.add(open_host)
-                print(f"OPEN -> {open_host[0]}:{open_host[1]}")
+            print(f"OPEN -> {open_host[0]}:{open_host[1]}")
 
         host = ctx.next_host()
         if host is not None:
             found_host = True
-            if host not in seen:
-                seen.add(host)
-                print(f"Host {host[0]} responded on port {host[1]}")
+            print(f"Host {host[0]} responded on port {host[1]}")
 
         if not found_host:
             break
@@ -71,33 +69,33 @@ def main():
         source_port=args.source_port,
         pps=args.pps,
         tick_ms=args.tick_ms,
-        bucket_width=args.bucket_width,
-        cooldown_ms=args.cooldown_ms,
     )
     if not args.verbose:
         _ = ctx.set_logging_off()
-    ctx.init()
+    ctx.start()
 
-    global ACTIVE_CTX
+    global ACTIVE_CTX, STOPPING
     ACTIVE_CTX = ctx
+    STOPPING = False
     previous_handlers = {
         sig: signal.signal(sig, handle_signal)
         for sig in (signal.SIGINT, signal.SIGTERM)
     }
-    seen: set[tuple[str, int]] = set()
     try:
-        ctx.wait(component=synblast.WAIT_TX)
-        print_pending_hosts(ctx, seen)
-        ctx.wait(component=synblast.WAIT_ALL, drain_ms=60000)
-        print_pending_hosts(ctx, seen)
+        ctx.wait(component=synblast.WAIT_ALL, replies_wait_ms=5000)
+        print("tx finished...")
+        print_pending_hosts(ctx)
+        print_pending_hosts(ctx)
     except KeyboardInterrupt:
         ctx.stop(reason=synblast.QUIT_CTRL_C, message="Ctrl+C pressed by this fuckass user (")
-        print_pending_hosts(ctx, seen)
+        print_pending_hosts(ctx)
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
         ACTIVE_CTX = None
         ctx.stop()
+        print(ctx.stats().summary())
+        STOPPING = False
 
 
 if __name__ == "__main__":

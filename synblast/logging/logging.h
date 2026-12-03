@@ -21,21 +21,24 @@ enum log_level {
     LOG_WARN,
     LOG_ERROR,
     LOG_FATAL,
+    LOG_MANDATORY_INFO,
     LOG_OFF
 };
 
+
+#define log log_msg
 void log_set_level(enum log_level level);
 enum log_level log_get_level(void);
 enum log_level log_set_off(void);
 void logging_set_file(FILE *file);
 int enable_ansi(void);
-void logging_init(void);
+void logger_init(enum log_level lv);
 void debug(const char *fmt, ...);
-void log(const char *fmt, ...);
+void log_msg(const char *fmt, ...);
 void info(const char *fmt, ...);
+void info_m(int endl, const char *fmt, ...);
 void warn(const char *fmt, ...);
 void error(const char *fmt, ...);
 void fatal(const char *fmt, ...);
 void panic(int err, const char *fmt, ...);
-
 #endif // LOGGING_H

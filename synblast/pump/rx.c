@@ -2,6 +2,9 @@
 #include "stats.h"
 #include "../packet/npcap.h"
 #include "../packet/pkt.h"
+#include <synchapi.h>
+#include <windows.h>
+#include <winerror.h>
 
 static int open_rx(SynScanCtx *ctx, pcap_t **out_hndl)
 {
@@ -73,13 +76,13 @@ static void record_target(SynScanCtx *ctx, scan_target_t *host, pcap_recv_error 
 
     AcquireSRWLockExclusive(&ctx->lock);
     scan_target_list_t *alive_p = &ctx->alive;
-    scl_push(&alive_p, *host);
+    stl_push(&alive_p, *host);
     syn_stat_update_field(&ctx->stats, SYN_SCAN_STAT_ALIVE, SYN_SCAN_STAT_INCREMENT);
 
     if (is_open)
     {
         scan_target_list_t *open_p = &ctx->open;
-        scl_push(&open_p, *host);
+        stl_push(&open_p, *host);
         syn_stat_update_field(&ctx->stats, SYN_SCAN_STAT_OPEN, SYN_SCAN_STAT_INCREMENT);
     }
     else
@@ -97,7 +100,7 @@ static void record_target(SynScanCtx *ctx, scan_target_t *host, pcap_recv_error 
 static void drain_replies(SynScanCtx *ctx, pcap_t *hndl)
 {
     scan_target_t host;
-    while (1)
+    while (WaitForSingleObject(ctx->rx_stop, 0) != WAIT_OBJECT_0)
     {
         pcap_recv_error status = recv_reply(&ctx->cfg, hndl, &host);
         if (status == PCAP_RECV_TIMEOUT || status == PCAP_RECV_ERR)
@@ -116,6 +119,7 @@ static void drain_replies(SynScanCtx *ctx, pcap_t *hndl)
         }
     }
 }
+
 
 DWORD WINAPI syn_scan_rx(LPVOID arg)
 {

@@ -7,7 +7,20 @@ class Bucket(TypedDict):
     permutation_seed: int
     permutation_current: int
 
-class SynScanCtx:
+class SynBlastStats:
+    started: int
+    pkts: int
+    open: int
+    closed: int
+    alive: int
+    tx: int
+    rx: int
+    space: int
+    covered: int
+
+    def summary(self) -> str: ...
+
+class SynBlast:
     def __init__(
         self,
         cidr: str = "10.4.81.0/24",
@@ -15,19 +28,22 @@ class SynScanCtx:
         source_port: int = 8080,
         pps: int = 1000,
         tick_ms: int = 100,
-        bucket_width: int = 0,
-        cooldown_ms: int = 0,
         key: str = "yomomma-needs-a-big-boy",
+        flags: int = 0,
     ) -> None: ...
-    def init(self) -> SynScanCtx: ...
+    def start(self) -> SynBlast: ...
     def wait(
         self,
         component: int = 3,
-        timeout_ms: int = 0xFFFFFFFF,
-        drain_ms: int = 0,
+        quit_timeout_ms: int = 0xFFFFFFFF,
+        tx_timeout_ms: int = 0xFFFFFFFF,
+        rx_timeout_ms: int = 0xFFFFFFFF,
+        replies_wait_ms: int = 0,
     ) -> None: ...
     def stop(self, reason: int = 2, message: str = "Stopped from Python") -> None: ...
     def next_host(self, which: str = "alive") -> tuple[str, int] | None: ...
+    def stats(self) -> SynBlastStats: ...
+    def get_pps(self) -> int: ...
     def beol_cb(self, buckets: list[Bucket]) -> None: ...
     def set_logging_off(self) -> int: ...
 
@@ -40,3 +56,5 @@ QUIT_TX_DIED: int
 QUIT_CTRL_C: int
 QUIT_PICKER_ERROR_OCCURED: int
 QUIT_TX_FINISHED: int
+PICKER_FLAG_NONE: int
+PICKER_EXCLUDE_PRIVATE_RANGES: int
