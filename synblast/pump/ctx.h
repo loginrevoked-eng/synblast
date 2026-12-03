@@ -18,7 +18,7 @@
 #include "../packet/npcap.h"
 #include "../packet/pkt.h"
 #include "../route/route.h"
-#include "../throtller/rate.h"
+#include "../throttler/rate.h"
 
 #include "../set/set.h"
 #include "../picker/addr/cidr.h"

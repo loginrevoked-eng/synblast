@@ -3,7 +3,7 @@
 #include "../packet/npcap.h"
 #include "../packet/pkt.h"
 #include "../packet/syn.h"
-#include "../throtller/rate.h"
+#include "../throttler/rate.h"
 #include "../picker/picker.h"
 
 #include <minwindef.h>

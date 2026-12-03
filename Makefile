@@ -29,7 +29,7 @@ SCANNER_SOURCES = \
 	arp/packet.c \
 	arp/sweep.c \
 	set/set.c \
-	throtller/rate.c
+	throttler/rate.c
 
 SCANNER_OBJECTS = $(addprefix synblast/build/,$(SCANNER_SOURCES:.c=.o))
 MAIN_OBJECTS = $(BUILD_DIR)/main.o
